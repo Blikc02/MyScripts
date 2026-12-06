@@ -5,6 +5,7 @@
     no keys baked into the scripts, no links, no watermarks.
     All feedback is the Bliss toast + Bliss switch.
 
+    Start    : pick Mobile or PC for the layout
     Password : clp001
     Resize   : drag the bottom-right grip
     Keybinds : none bound by default; click a pill to bind,
@@ -22,6 +23,7 @@ local TeleportService = game:GetService("TeleportService")
 local HttpService = game:GetService("HttpService")
 local Lighting = game:GetService("Lighting")
 local Debris = game:GetService("Debris")
+local SoundService = game:GetService("SoundService")
 
 local LocalPlayer = Players.LocalPlayer
 local mouse = LocalPlayer:GetMouse()
@@ -38,6 +40,10 @@ local C = {
 	good = Color3.fromRGB(74, 222, 128),
 	bad = Color3.fromRGB(248, 113, 113),
 }
+
+--============================ PLATFORM ===========================--
+-- Chosen on the first card (Mobile / PC); drives the layout below.
+local UI = { mobile = false }
 
 --============================ HELPERS ============================--
 local function tween(obj, duration, props, style)
@@ -215,6 +221,29 @@ gui.Parent = parentGui
 
 local unloaded = false
 local window = nil
+
+--============================= AUDIO =============================--
+-- Built-in client sounds only: nothing uploaded, nothing linked.
+local Sfx = {
+	record = { id = "rbxasset://sounds/snap.mp3", volume = 0.3, speed = 1.3 },
+	replay = { id = "rbxasset://sounds/action_falling.mp3", volume = 0.45, speed = 0.45 },
+	replayTone = { id = "rbxasset://sounds/electronicpingshort.wav", volume = 0.25, speed = 0.6 },
+	finish = { id = "rbxasset://sounds/action_falling.mp3", volume = 0.35, speed = 1.9 },
+	pulse = { id = "rbxasset://sounds/electronicpingshort.wav", volume = 0.1, speed = 0.45 },
+}
+
+local function playSfx(kind)
+	if unloaded then return end
+	local spec = Sfx[kind]
+	if not spec then return end
+	local sound = Instance.new("Sound")
+	sound.SoundId = spec.id
+	sound.Volume = spec.volume
+	sound.PlaybackSpeed = spec.speed
+	sound.Parent = SoundService
+	sound:Play()
+	Debris:AddItem(sound, 4)
+end
 
 --========================== NOTIFICATIONS =========================--
 local notifHolder
@@ -436,6 +465,30 @@ local function flatten(vector)
 	return horizontal.Unit
 end
 
+-- mobile thumbstick, cached: the keyboard has no equivalent on touch
+local cachedControls = nil
+local function controlMoveVector()
+	if not cachedControls then
+		local ok, module = pcall(function()
+			return require(LocalPlayer.PlayerScripts:WaitForChild("PlayerModule", 3))
+		end)
+		if ok and module then
+			local okGet, controls = pcall(function()
+				return module:GetControls()
+			end)
+			if okGet then
+				cachedControls = controls
+			end
+		end
+	end
+	if not cachedControls then return nil end
+	local okVec, vector = pcall(function()
+		return cachedControls:GetMoveVector()
+	end)
+	if okVec then return vector end
+	return nil
+end
+
 --======================== FRONT JUMP ============================--
 local frontJumpCooldown = 0
 local jumpBody = nil
@@ -531,6 +584,50 @@ mouse.Button1Down:Connect(function()
 	local result = workspace:Raycast(hit.Position + Vector3.new(0, 5, 0), Vector3.new(0, -20, 0), params)
 	local target = result and result.Position or hit.Position
 	root.CFrame = CFrame.new(target + Vector3.new(0, 3, 0))
+end)
+
+-- same thing from a tap, since touch does not fire mouse.Button1Down.
+-- A tap is short and barely moves, so dragging the camera does not teleport.
+local touchTap = nil
+
+local function teleportToTouch(position)
+	local cam = workspace.CurrentCamera
+	local hum, root = currentHumanoid()
+	if not cam or not hum or not root then return end
+
+	local ray = cam:ScreenPointToRay(position.X, position.Y)
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { LocalPlayer.Character }
+	params.IgnoreWater = true
+
+	local hit = workspace:Raycast(ray.Origin, ray.Direction * 4000, params)
+	if not hit then return end
+
+	local floor = workspace:Raycast(hit.Position + Vector3.new(0, 5, 0), Vector3.new(0, -20, 0), params)
+	local target = floor and floor.Position or hit.Position
+	root.CFrame = CFrame.new(target + Vector3.new(0, 3, 0))
+end
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if unloaded or not State.toggles.clicktp then return end
+	if input.UserInputType ~= Enum.UserInputType.Touch then return end
+	if gameProcessed then return end
+	if UserInputService:GetFocusedTextBox() then return end
+	if pointOverWindow(input.Position) then return end
+	touchTap = { input = input, pos = input.Position, at = os.clock() }
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	local tap = touchTap
+	if not tap or tap.input ~= input then return end
+	touchTap = nil
+	if unloaded or not State.toggles.clicktp then return end
+	if (input.Position - tap.pos).Magnitude > 14 then return end
+	if os.clock() - tap.at > 0.4 then return end
+	if pointOverWindow(input.Position) then return end
+	teleportToTouch(input.Position)
 end)
 
 --=========================== NPC ESP ============================--
@@ -702,23 +799,30 @@ local function cframeStep(dt)
 	local right = flatten(cam.CFrame.RightVector)
 	local direction = Vector3.new(0, 0, 0)
 
-	if UserInputService:IsKeyDown(Enum.KeyCode.W) then
-		direction = direction + look
-	end
-	if UserInputService:IsKeyDown(Enum.KeyCode.S) then
-		direction = direction - look
-	end
-	if UserInputService:IsKeyDown(Enum.KeyCode.D) then
-		direction = direction + right
-	end
-	if UserInputService:IsKeyDown(Enum.KeyCode.A) then
-		direction = direction - right
-	end
-	if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
-		direction = direction + Vector3.yAxis
-	end
-	if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
-		direction = direction - Vector3.yAxis
+	if UI.mobile then
+		local vector = controlMoveVector()
+		if vector then
+			direction = look * -vector.Z + right * vector.X
+		end
+	else
+		if UserInputService:IsKeyDown(Enum.KeyCode.W) then
+			direction = direction + look
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.S) then
+			direction = direction - look
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.D) then
+			direction = direction + right
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.A) then
+			direction = direction - right
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+			direction = direction + Vector3.yAxis
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
+			direction = direction - Vector3.yAxis
+		end
 	end
 
 	if direction.Magnitude > 0 then
@@ -867,6 +971,7 @@ local Sand = {
 	trail = nil,
 	trailAttachments = {},
 	afterimageAt = 0,
+	audioAt = 0,
 }
 
 local function sandControls()
@@ -914,7 +1019,8 @@ local function sandStart()
 	hum.AutoRotate = false
 
 	Sand.controls = sandControls()
-	if Sand.controls then
+	-- On mobile the thumbstick is the only way to steer, so leave it on.
+	if Sand.controls and not UI.mobile then
 		pcall(function()
 			Sand.controls:Disable()
 		end)
@@ -933,6 +1039,7 @@ local function sandStart()
 	UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
 	UserInputService.MouseIconEnabled = false
 
+	playSfx("record")
 	fxStart("RECORD")
 	table.insert(Sand.path, cam.CFrame)
 	return true
@@ -948,13 +1055,24 @@ local function sandStep(dt)
 
 	local rotation = CFrame.Angles(0, Sand.yaw, 0) * CFrame.Angles(Sand.pitch, 0, 0)
 
-	local x, z = 0, 0
-	if UserInputService:IsKeyDown(Enum.KeyCode.A) then x = x - 1 end
-	if UserInputService:IsKeyDown(Enum.KeyCode.D) then x = x + 1 end
-	if UserInputService:IsKeyDown(Enum.KeyCode.W) then z = z - 1 end
-	if UserInputService:IsKeyDown(Enum.KeyCode.S) then z = z + 1 end
-
-	local movement = Vector3.new(x, 0, z)
+	local movement
+	if UI.mobile and Sand.controls then
+		local okMove, vector = pcall(function()
+			return Sand.controls:GetMoveVector()
+		end)
+		if okMove and vector then
+			movement = Vector3.new(vector.X, 0, vector.Z)
+		else
+			movement = Vector3.zero
+		end
+	else
+		local x, z = 0, 0
+		if UserInputService:IsKeyDown(Enum.KeyCode.A) then x = x - 1 end
+		if UserInputService:IsKeyDown(Enum.KeyCode.D) then x = x + 1 end
+		if UserInputService:IsKeyDown(Enum.KeyCode.W) then z = z - 1 end
+		if UserInputService:IsKeyDown(Enum.KeyCode.S) then z = z + 1 end
+		movement = Vector3.new(x, 0, z)
+	end
 	if movement.Magnitude > 0 then
 		movement = movement.Unit
 	end
@@ -995,6 +1113,16 @@ local function sandStep(dt)
 		end
 	end
 end
+
+-- touch look while recording: drag outside the hub window
+UserInputService.InputChanged:Connect(function(input)
+	if unloaded or not UI.mobile or not Sand.recording then return end
+	if input.UserInputType ~= Enum.UserInputType.Touch then return end
+	if pointOverWindow(input.Position) then return end
+	local delta = input.Delta
+	Sand.yaw = Sand.yaw - delta.X * 0.004
+	Sand.pitch = math.clamp(Sand.pitch - delta.Y * 0.004, -math.rad(85), math.rad(85))
+end)
 
 local function sandTrailOn(root)
 	if Sand.trail or not root then return end
@@ -1072,6 +1200,9 @@ local function sandRestoreCharacter()
 end
 
 local function sandFinish()
+	if Sand.playing then
+		playSfx("finish")
+	end
 	Sand.playing = false
 	Sand.recording = false
 	fxStop()
@@ -1176,6 +1307,8 @@ local function sandStop()
 	Sand.afterimageAt = 0
 	fxStop()
 	fxStart("REPLAY")
+	playSfx("replay")
+	playSfx("replayTone")
 	sandTrailOn(root)
 
 	root.Anchored = false
@@ -1298,7 +1431,9 @@ UserInputService.WindowFocusReleased:Connect(function()
 end)
 
 local function autoJumpStep()
-	if not State.toggles.autojump or not AutoJump.held then return end
+	if not State.toggles.autojump then return end
+	-- Mobile has no Space key, so the switch alone keeps it hopping.
+	if not UI.mobile and not AutoJump.held then return end
 
 	local hum = currentHumanoid()
 	if not hum or hum.Health <= 0 then return end
@@ -1603,20 +1738,24 @@ end
 
 --=========================== FEATURE UI =========================--
 local function makeSwitch(parent)
+	local tw = UI.mobile and 48 or 38
+	local th = UI.mobile and 28 or 20
+	local knobSize = th - 6
+
 	local track = Instance.new("Frame")
 	track.BackgroundColor3 = C.cardHi
 	track.BorderSizePixel = 0
-	track.Size = UDim2.new(0, 38, 0, 20)
+	track.Size = UDim2.new(0, tw, 0, th)
 	track.Parent = parent
-	corner(track, 10)
+	corner(track, th / 2)
 
 	local knob = Instance.new("Frame")
 	knob.BackgroundColor3 = C.dim
 	knob.BorderSizePixel = 0
-	knob.Size = UDim2.new(0, 14, 0, 14)
-	knob.Position = UDim2.new(0, 3, 0.5, -7)
+	knob.Size = UDim2.new(0, knobSize, 0, knobSize)
+	knob.Position = UDim2.new(0, 3, 0.5, -knobSize / 2)
 	knob.Parent = track
-	corner(knob, 10)
+	corner(knob, knobSize / 2)
 
 	local hit = Instance.new("TextButton")
 	hit.Text = ""
@@ -1625,14 +1764,14 @@ local function makeSwitch(parent)
 	hit.ZIndex = 5
 	hit.Parent = track
 
-	return track, knob, hit
+	return track, knob, hit, knobSize
 end
 
 local function buildFeatureRow(feature, parent)
 	local row = Instance.new("Frame")
 	row.BackgroundColor3 = C.card
 	row.BorderSizePixel = 0
-	row.Size = UDim2.new(1, 0, 0, 64)
+	row.Size = UDim2.new(1, 0, 0, UI.mobile and 104 or 64)
 	row.Parent = parent
 	corner(row, 10)
 	stroke(row, C.accent, 1, 0.85)
@@ -1647,22 +1786,23 @@ local function buildFeatureRow(feature, parent)
 	label({
 		Text = feature.name,
 		Font = Enum.Font.GothamBold,
-		TextSize = 15,
+		TextSize = UI.mobile and 16 or 15,
 		Position = UDim2.new(0, 12, 0, 10),
-		Size = UDim2.new(1, -210, 0, 18),
+		Size = UDim2.new(1, UI.mobile and -76 or -210, 0, 18),
 		ZIndex = 3,
 	}, row)
 
 	label({
 		Text = feature.desc,
 		TextColor3 = C.dim,
-		TextSize = 11,
-		Position = UDim2.new(0, 12, 0, 30),
-		Size = UDim2.new(1, -210, 0, 16),
+		TextSize = UI.mobile and 12 or 11,
+		TextWrapped = UI.mobile,
+		Position = UDim2.new(0, 12, 0, UI.mobile and 32 or 30),
+		Size = UDim2.new(1, UI.mobile and -76 or -210, 0, UI.mobile and 32 or 16),
 		ZIndex = 3,
 	}, row)
 
-	label({
+	local hint = label({
 		Text = "right-click to unbind",
 		TextColor3 = C.dim,
 		TextSize = 10,
@@ -1670,6 +1810,9 @@ local function buildFeatureRow(feature, parent)
 		Size = UDim2.new(1, -210, 0, 14),
 		ZIndex = 3,
 	}, row)
+	if UI.mobile then
+		hint.Visible = false
+	end
 
 	local inputBox = nil
 	if feature.inputKey then
@@ -1677,13 +1820,13 @@ local function buildFeatureRow(feature, parent)
 		inputBox.BackgroundColor3 = C.cardHi
 		inputBox.BorderSizePixel = 0
 		inputBox.Font = Enum.Font.GothamMedium
-		inputBox.TextSize = 12
+		inputBox.TextSize = UI.mobile and 13 or 12
 		inputBox.TextColor3 = C.text
 		inputBox.PlaceholderText = "value"
 		inputBox.PlaceholderColor3 = C.dim
 		inputBox.Text = tostring(State[feature.inputKey])
-		inputBox.Position = UDim2.new(1, -176, 0, 20)
-		inputBox.Size = UDim2.new(0, 56, 0, 24)
+		inputBox.Position = UDim2.new(1, -110, 0, UI.mobile and 70 or 20)
+		inputBox.Size = UDim2.new(0, UI.mobile and 94 or 56, 0, UI.mobile and 30 or 24)
 		inputBox.ZIndex = 3
 		inputBox.Parent = row
 		corner(inputBox, 6)
@@ -1696,9 +1839,12 @@ local function buildFeatureRow(feature, parent)
 		ZIndex = 3,
 	})
 	pill.TextColor3 = State.binds[feature.id] and C.text or C.dim
+	if UI.mobile then
+		pill.Visible = false
+	end
 
-	local track, knob, hit = makeSwitch(row)
-	track.Position = UDim2.new(1, -50, 0, 22)
+	local track, knob, hit, knobSize = makeSwitch(row)
+	track.Position = UDim2.new(1, UI.mobile and -62 or -50, 0, UI.mobile and 12 or 22)
 	track.ZIndex = 3
 
 	local ref = {
@@ -1706,6 +1852,7 @@ local function buildFeatureRow(feature, parent)
 		pill = pill,
 		track = track,
 		knob = knob,
+		knobSize = knobSize,
 		input = inputBox,
 	}
 	rowRefs[feature.id] = ref
@@ -1786,9 +1933,11 @@ function refreshFeature(id)
 	local on = State.toggles[id] and true or false
 	local feature = featureById[id]
 
+	local knobSize = ref.knobSize or 14
 	tween(ref.track, 0.15, { BackgroundColor3 = on and C.accent or C.cardHi })
 	tween(ref.knob, 0.15, {
-		Position = on and UDim2.new(1, -17, 0.5, -7) or UDim2.new(0, 3, 0.5, -7),
+		Position = on and UDim2.new(1, -(knobSize + 3), 0.5, -knobSize / 2)
+			or UDim2.new(0, 3, 0.5, -knobSize / 2),
 		BackgroundColor3 = on and Color3.fromRGB(255, 255, 255) or C.dim,
 	})
 	ref.pill.Text = pillText(id)
@@ -1944,7 +2093,7 @@ local function refreshConfigList()
 		local row = Instance.new("Frame")
 		row.BackgroundColor3 = (Configs.autoload == name) and C.cardHi or C.card
 		row.BorderSizePixel = 0
-		row.Size = UDim2.new(1, 0, 0, 38)
+		row.Size = UDim2.new(1, 0, 0, UI.mobile and 48 or 38)
 		row.Parent = configList
 		corner(row, 8)
 
@@ -1953,25 +2102,25 @@ local function refreshConfigList()
 			Font = Enum.Font.GothamBold,
 			TextSize = 12,
 			Position = UDim2.new(0, 12, 0, 0),
-			Size = UDim2.new(1, -160, 1, 0),
+			Size = UDim2.new(1, UI.mobile and -178 or -160, 1, 0),
 		}, row)
 
 		local loadBtn = button("Load", row, {
-			Size = UDim2.new(0, 50, 0, 26),
-			Position = UDim2.new(1, -154, 0, 6),
-			TextSize = 11,
+			Size = UDim2.new(0, UI.mobile and 56 or 50, 0, UI.mobile and 32 or 26),
+			Position = UDim2.new(1, UI.mobile and -164 or -154, 0, UI.mobile and 8 or 6),
+			TextSize = UI.mobile and 12 or 11,
 		}, true)
 
 		local autoBtn = button(Configs.autoload == name and "\u{2605}" or "\u{2606}", row, {
-			Size = UDim2.new(0, 40, 0, 26),
-			Position = UDim2.new(1, -98, 0, 6),
+			Size = UDim2.new(0, UI.mobile and 44 or 40, 0, UI.mobile and 32 or 26),
+			Position = UDim2.new(1, UI.mobile and -102 or -98, 0, UI.mobile and 8 or 6),
 			TextSize = 14,
 			TextColor3 = Configs.autoload == name and C.accent or C.dim,
 		}, true)
 
 		local delBtn = button("\u{2715}", row, {
-			Size = UDim2.new(0, 32, 0, 26),
-			Position = UDim2.new(1, -52, 0, 6),
+			Size = UDim2.new(0, UI.mobile and 36 or 32, 0, UI.mobile and 32 or 26),
+			Position = UDim2.new(1, UI.mobile and -54 or -52, 0, UI.mobile and 8 or 6),
 			TextSize = 12,
 			BackgroundColor3 = C.card,
 		}, true)
@@ -2212,15 +2361,15 @@ local function buildMiscPage(parent)
 	page.Parent = parent
 
 	button("Rejoin", page, {
-		Size = UDim2.new(0, 150, 0, 38),
+		Size = UDim2.new(UI.mobile and 1 or 0, UI.mobile and -32 or 150, 0, UI.mobile and 44 or 38),
 		Position = UDim2.new(0, 16, 0, 16),
 		BackgroundColor3 = C.card,
 		Font = Enum.Font.GothamBold,
 	}, true).MouseButton1Click:Connect(rejoin)
 
 	button("Server Hop", page, {
-		Size = UDim2.new(0, 150, 0, 38),
-		Position = UDim2.new(0, 176, 0, 16),
+		Size = UDim2.new(UI.mobile and 1 or 0, UI.mobile and -32 or 150, 0, UI.mobile and 44 or 38),
+		Position = UDim2.new(0, UI.mobile and 16 or 176, 0, UI.mobile and 66 or 16),
 		BackgroundColor3 = C.card,
 		Font = Enum.Font.GothamBold,
 	}, true).MouseButton1Click:Connect(serverHop)
@@ -2229,7 +2378,7 @@ local function buildMiscPage(parent)
 		Text = "Ready.",
 		TextColor3 = C.dim,
 		TextSize = 11,
-		Position = UDim2.new(0, 16, 0, 62),
+		Position = UDim2.new(0, 16, 0, UI.mobile and 122 or 62),
 		Size = UDim2.new(1, -32, 0, 18),
 	}, page)
 
@@ -2237,20 +2386,22 @@ local function buildMiscPage(parent)
 	divider.BackgroundColor3 = C.cardHi
 	divider.BorderSizePixel = 0
 	divider.Size = UDim2.new(1, -32, 0, 1)
-	divider.Position = UDim2.new(0, 16, 0, 96)
+	divider.Position = UDim2.new(0, 16, 0, UI.mobile and 154 or 96)
 	divider.Parent = page
 
 	label({
 		Text = "Show / hide keybind",
 		TextSize = 12,
-		Position = UDim2.new(0, 16, 0, 114),
+		Position = UDim2.new(0, 16, 0, UI.mobile and 176 or 114),
 		Size = UDim2.new(1, -160, 0, 20),
+		Visible = not UI.mobile,
 	}, page)
 
 	local uiPill = button(State.uiKey and State.uiKey.Name or "...", page, {
 		Size = UDim2.new(0, 88, 0, 26),
-		Position = UDim2.new(1, -104, 0, 112),
+		Position = UDim2.new(1, -104, 0, UI.mobile and 174 or 112),
 		TextSize = 11,
+		Visible = not UI.mobile,
 	}, true)
 
 	uiPill.MouseButton1Click:Connect(function()
@@ -2263,13 +2414,13 @@ local function buildMiscPage(parent)
 		Text = "Unloads the hub, restores your character and clears effects.",
 		TextColor3 = C.dim,
 		TextSize = 11,
-		Position = UDim2.new(0, 16, 0, 150),
+		Position = UDim2.new(0, 16, 0, UI.mobile and 176 or 150),
 		Size = UDim2.new(1, -32, 0, 18),
 	}, page)
 
 	button("Unload Bliss.", page, {
 		Size = UDim2.new(0, 150, 0, 34),
-		Position = UDim2.new(0, 16, 0, 174),
+		Position = UDim2.new(0, 16, 0, UI.mobile and 202 or 174),
 		BackgroundColor3 = C.bad,
 		TextColor3 = Color3.fromRGB(255, 255, 255),
 		Font = Enum.Font.GothamBold,
@@ -2300,8 +2451,17 @@ local function buildHub()
 	window.Name = "Window"
 	window.BackgroundColor3 = C.bg
 	window.BorderSizePixel = 0
-	window.Size = UDim2.new(0, 600, 0, 400)
-	window.Position = UDim2.new(0.5, -300, 0.5, -200)
+	if UI.mobile then
+		MIN_W, MIN_H = 300, 360
+		local vp = viewport()
+		local w = math.clamp(math.floor(vp.X * 0.94), 300, 560)
+		local h = math.clamp(math.floor(vp.Y * 0.72), 360, 780)
+		window.Size = UDim2.new(0, w, 0, h)
+		window.Position = UDim2.new(0.5, -w / 2, 0.5, -h / 2)
+	else
+		window.Size = UDim2.new(0, 600, 0, 400)
+		window.Position = UDim2.new(0.5, -300, 0.5, -200)
+	end
 	window.Parent = gui
 	corner(window, 14)
 	stroke(window, C.accent, 1, 0.55)
@@ -2310,8 +2470,9 @@ local function buildHub()
 	local grip = Instance.new("Frame")
 	grip.Name = "ResizeGrip"
 	grip.BackgroundTransparency = 1
-	grip.Size = UDim2.new(0, 16, 0, 16)
-	grip.Position = UDim2.new(1, -16, 1, -16)
+	local gripSize = UI.mobile and 34 or 16
+	grip.Size = UDim2.new(0, gripSize, 0, gripSize)
+	grip.Position = UDim2.new(1, -gripSize, 1, -gripSize)
 	grip.ZIndex = 8
 	grip.Parent = window
 
@@ -2413,6 +2574,20 @@ local function buildHub()
 	pages.configs = buildConfigsPage(content)
 	pages.misc = buildMiscPage(content)
 
+	if UI.mobile then
+		-- title on top, tabs as a full-width touch row underneath
+		header.Size = UDim2.new(1, 0, 0, 104)
+		local order = { "features", "configs", "misc" }
+		for i, key in ipairs(order) do
+			local btn = tabButtons[key]
+			btn.Size = UDim2.new(1 / 3, -12, 0, 36)
+			btn.Position = UDim2.new((i - 1) / 3, 8, 0, 56)
+			btn.TextSize = 13
+		end
+		content.Position = UDim2.new(0, 0, 0, 104)
+		content.Size = UDim2.new(1, 0, 1, -104)
+	end
+
 	local hum = currentHumanoid()
 	if hum then
 		State.baseSpeed = hum.WalkSpeed
@@ -2450,6 +2625,7 @@ pwLayer.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
 pwLayer.BackgroundTransparency = 0.45
 pwLayer.BorderSizePixel = 0
 pwLayer.Size = UDim2.new(1, 0, 1, 0)
+pwLayer.Visible = false
 pwLayer.Parent = gui
 
 local pwCard = Instance.new("Frame")
@@ -2549,9 +2725,86 @@ pwBox.FocusLost:Connect(function(enterPressed)
 		tryUnlock()
 	end
 end)
-pcall(function()
-	pwBox:CaptureFocus()
+
+--====================== PLATFORM CHOICE =========================--
+local platLayer = Instance.new("Frame")
+platLayer.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+platLayer.BackgroundTransparency = 0.45
+platLayer.BorderSizePixel = 0
+platLayer.Size = UDim2.new(1, 0, 1, 0)
+platLayer.Parent = gui
+
+local platCard = Instance.new("Frame")
+platCard.BackgroundColor3 = C.bg
+platCard.BorderSizePixel = 0
+platCard.Size = UDim2.new(0, 340, 0, 212)
+platCard.Position = UDim2.new(0.5, -170, 0.5, -106)
+platCard.Parent = platLayer
+corner(platCard, 14)
+stroke(platCard, C.accent, 1, 0.4)
+
+label({
+	Text = "Bliss.",
+	Font = Enum.Font.GothamBlack,
+	TextSize = 26,
+	Position = UDim2.new(0, 24, 0, 20),
+	Size = UDim2.new(1, -48, 0, 34),
+}, platCard)
+
+label({
+	Text = "Are you on Mobile or PC?",
+	TextColor3 = C.dim,
+	TextSize = 12,
+	Position = UDim2.new(0, 24, 0, 58),
+	Size = UDim2.new(1, -48, 0, 18),
+}, platCard)
+
+local function choosePlatform(mobile)
+	UI.mobile = mobile
+	if platLayer then
+		platLayer:Destroy()
+		platLayer = nil
+	end
+	pwLayer.Visible = true
+	notify(mobile and "Mobile layout loaded." or "PC layout loaded.", true)
+	if not mobile then
+		task.defer(function()
+			pcall(function()
+				pwBox:CaptureFocus()
+			end)
+		end)
+	end
+end
+
+button("Mobile", platCard, {
+	Size = UDim2.new(0, 140, 0, 48),
+	Position = UDim2.new(0, 24, 0, 96),
+	BackgroundColor3 = C.card,
+	Font = Enum.Font.GothamBold,
+	TextSize = 14,
+}, true).MouseButton1Click:Connect(function()
+	choosePlatform(true)
 end)
+
+button("PC", platCard, {
+	Size = UDim2.new(0, 140, 0, 48),
+	Position = UDim2.new(0, 176, 0, 96),
+	BackgroundColor3 = C.accent,
+	TextColor3 = Color3.fromRGB(255, 255, 255),
+	Font = Enum.Font.GothamBold,
+	TextSize = 14,
+}, true).MouseButton1Click:Connect(function()
+	choosePlatform(false)
+end)
+
+label({
+	Text = "Mobile: bigger touch controls, no keybind pills.  PC: full layout with keybinds.",
+	TextColor3 = C.dim,
+	TextSize = 10,
+	TextWrapped = true,
+	Position = UDim2.new(0, 24, 0, 158),
+	Size = UDim2.new(1, -48, 0, 34),
+}, platCard)
 
 --============================ FRAME LOOP ==========================--
 RunService.RenderStepped:Connect(function(dt)
@@ -2573,6 +2826,10 @@ RunService.RenderStepped:Connect(function(dt)
 		if now - Sand.afterimageAt >= 0.08 then
 			Sand.afterimageAt = now
 			afterimage()
+		end
+		if now - Sand.audioAt >= 0.9 then
+			Sand.audioAt = now
+			playSfx("pulse")
 		end
 	end
 	if State.toggles.invis then
@@ -2616,6 +2873,11 @@ end)
 
 UserInputService.JumpRequest:Connect(function()
 	if unloaded then return end
+	-- on mobile the jump button stands in for Space while recording
+	if UI.mobile and Sand.recording and not Sand.jumpCool then
+		Sand.jumpStart = os.clock()
+		Sand.jumpCool = true
+	end
 	if not State.toggles.frontjump then return end
 	task.delay(0.05, doFrontJump)
 end)
