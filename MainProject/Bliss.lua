@@ -222,6 +222,31 @@ gui.Parent = parentGui
 local unloaded = false
 local window = nil
 
+-- Floating touch controls (mobile only): the show/hide button and the
+-- draggable trigger buttons for features that need a tap action.
+local Float = { buttons = {}, labels = {}, showBtn = nil, showText = nil }
+
+local function pointOverFloat(pos)
+	local list = {}
+	if Float.showBtn then
+		list[1] = Float.showBtn
+	end
+	for _, btn in pairs(Float.buttons) do
+		table.insert(list, btn)
+	end
+	for _, obj in ipairs(list) do
+		if obj and obj.Parent and obj.Visible then
+			local abs = obj.AbsolutePosition
+			local size = obj.AbsoluteSize
+			if pos.X >= abs.X and pos.X <= abs.X + size.X
+				and pos.Y >= abs.Y and pos.Y <= abs.Y + size.Y then
+				return true
+			end
+		end
+	end
+	return false
+end
+
 --============================= AUDIO =============================--
 -- Built-in client sounds only: nothing uploaded, nothing linked.
 local Sfx = {
@@ -615,7 +640,7 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if input.UserInputType ~= Enum.UserInputType.Touch then return end
 	if gameProcessed then return end
 	if UserInputService:GetFocusedTextBox() then return end
-	if pointOverWindow(input.Position) then return end
+	if pointOverWindow(input.Position) or pointOverFloat(input.Position) then return end
 	touchTap = { input = input, pos = input.Position, at = os.clock() }
 end)
 
@@ -626,7 +651,7 @@ UserInputService.InputEnded:Connect(function(input)
 	if unloaded or not State.toggles.clicktp then return end
 	if (input.Position - tap.pos).Magnitude > 14 then return end
 	if os.clock() - tap.at > 0.4 then return end
-	if pointOverWindow(input.Position) then return end
+	if pointOverWindow(input.Position) or pointOverFloat(input.Position) then return end
 	teleportToTouch(input.Position)
 end)
 
@@ -1118,7 +1143,7 @@ end
 UserInputService.InputChanged:Connect(function(input)
 	if unloaded or not UI.mobile or not Sand.recording then return end
 	if input.UserInputType ~= Enum.UserInputType.Touch then return end
-	if pointOverWindow(input.Position) then return end
+	if pointOverWindow(input.Position) or pointOverFloat(input.Position) then return end
 	local delta = input.Delta
 	Sand.yaw = Sand.yaw - delta.X * 0.004
 	Sand.pitch = math.clamp(Sand.pitch - delta.Y * 0.004, -math.rad(85), math.rad(85))
@@ -1326,6 +1351,36 @@ end
 
 local function sandBusy()
 	return Sand.playing
+end
+
+-- Mobile: the switch only arms the feature; the floating button records
+-- and then replays. Turning the switch off cancels without replaying.
+local function sandMobileOff()
+	if Sand.recording then
+		Sand.recording = false
+		sandFinish()
+		notify("Sandevistan recording cancelled.", false)
+	elseif Sand.playing then
+		sandFinish()
+	end
+end
+
+local function sandTrigger()
+	if unloaded then return end
+	if Sand.playing then
+		notify("Sandevistan is still replaying.", false)
+		return
+	end
+	if Sand.recording then
+		sandStop()
+		local lbl = Float.labels.sandevistan
+		if lbl then
+			lbl.Text = "REPLAY"
+		end
+		return
+	end
+	sandStart()
+	refreshFeature("sandevistan")
 end
 
 --============================ INVIS ============================--
@@ -1612,7 +1667,10 @@ local Features = {
 	{
 		id = "frontjump",
 		name = "Front Jump",
+		short = "FRONT\nJUMP",
 		desc = "Mid-air dash toward where the camera looks.",
+		mobileTrigger = true,
+		onTrigger = doFrontJump,
 	},
 	{
 		id = "speed",
@@ -1660,6 +1718,7 @@ local Features = {
 	{
 		id = "sandevistan",
 		name = "Sandevistan",
+		short = "SAND",
 		desc = "Free camera record, then blitz replay.",
 		inputKey = "playback",
 		min = 1,
@@ -1667,6 +1726,10 @@ local Features = {
 		onEnable = sandStart,
 		onDisable = sandStop,
 		busy = sandBusy,
+		mobileTrigger = true,
+		mobileNoAuto = true,
+		mobileOff = sandMobileOff,
+		onTrigger = sandTrigger,
 	},
 	{
 		id = "invis",
@@ -1897,6 +1960,146 @@ local function buildFeatureRow(feature, parent)
 	return ref
 end
 
+--===================== MOBILE FLOATING CONTROLS ==================--
+local function makeFloating(holder, hit, onTap)
+	makeDraggable(holder, hit)
+	local pressAt = nil
+	local moved = false
+	hit.InputBegan:Connect(function(input)
+		if not isDragInput(input) then return end
+		pressAt = input.Position
+		moved = false
+		local conn
+		conn = UserInputService.InputChanged:Connect(function(current)
+			if pressAt and (current.Position - pressAt).Magnitude > 10 then
+				moved = true
+			end
+		end)
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				pressAt = nil
+				conn:Disconnect()
+			end
+		end)
+	end)
+	hit.MouseButton1Click:Connect(function()
+		if moved then return end
+		onTap()
+	end)
+end
+
+local function floatBase(holder, caption)
+	holder.BackgroundColor3 = C.panel
+	holder.BackgroundTransparency = 0.04
+	holder.BorderSizePixel = 0
+	corner(holder, 34)
+	stroke(holder, C.accent, 1, 0.15)
+	holder.ZIndex = 30
+	holder.Parent = gui
+
+	local text = label({
+		Text = caption,
+		Font = Enum.Font.GothamBold,
+		TextSize = 11,
+		TextWrapped = true,
+		TextColor3 = C.text,
+		Size = UDim2.new(1, -8, 1, -8),
+		Position = UDim2.new(0, 4, 0, 4),
+		ZIndex = 32,
+	}, holder)
+
+	local hit = Instance.new("TextButton")
+	hit.Text = ""
+	hit.BackgroundTransparency = 1
+	hit.Size = UDim2.new(1, 0, 1, 0)
+	hit.ZIndex = 31
+	hit.Parent = holder
+
+	return text, hit
+end
+
+local function createFloatButton(feature)
+	local holder = Instance.new("Frame")
+	holder.Name = "BlissFloat_" .. feature.id
+	holder.Size = UDim2.new(0, 68, 0, 68)
+	local slot = 0
+	for _ in pairs(Float.buttons) do
+		slot = slot + 1
+	end
+	holder.Position = UDim2.new(1, -84, 0.36, slot * 78)
+
+	local text, hit = floatBase(holder, feature.short or feature.name)
+	Float.buttons[feature.id] = holder
+	Float.labels[feature.id] = text
+
+	makeFloating(holder, hit, function()
+		if feature.onTrigger then
+			feature.onTrigger()
+		end
+	end)
+
+	return holder
+end
+
+local function createShowButton()
+	if Float.showBtn then return end
+	local holder = Instance.new("Frame")
+	holder.Name = "BlissShow"
+	holder.Size = UDim2.new(0, 48, 0, 48)
+	holder.Position = UDim2.new(0, 12, 0.42, 0)
+
+	local text, hit = floatBase(holder, "\u{2630}")
+	Float.showBtn = holder
+	Float.showText = text
+
+	if window then
+		text.Text = window.Visible and "\u{2715}" or "\u{2630}"
+		window:GetPropertyChangedSignal("Visible"):Connect(function()
+			text.Text = window.Visible and "\u{2715}" or "\u{2630}"
+		end)
+	end
+
+	makeFloating(holder, hit, function()
+		if window then
+			window.Visible = not window.Visible
+		end
+	end)
+end
+
+local function refreshFloats()
+	if not UI.mobile then return end
+
+	for _, f in ipairs(Features) do
+		if f.mobileTrigger then
+			local on = State.toggles[f.id]
+			local holder = Float.buttons[f.id]
+			if on then
+				if not holder or not holder.Parent then
+					createFloatButton(f)
+				else
+					holder.Visible = true
+				end
+			elseif holder then
+				holder.Visible = false
+			end
+		end
+	end
+
+	local sandLabel = Float.labels.sandevistan
+	if sandLabel then
+		if Sand.playing then
+			sandLabel.Text = "REPLAY"
+		elseif Sand.recording then
+			sandLabel.Text = "STOP"
+		else
+			sandLabel.Text = "SAND"
+		end
+	end
+end
+
+Float.refresh = refreshFloats
+Float.createShow = createShowButton
+
 --====================== TOGGLE / REFRESH ========================--
 function toggleFeature(id)
 	if unloaded then return end
@@ -1911,19 +2114,25 @@ function toggleFeature(id)
 	State.toggles[id] = on
 
 	if on then
-		if feature.onEnable then
+		if feature.onEnable and not (UI.mobile and feature.mobileNoAuto) then
 			if feature.onEnable() == false then
 				State.toggles[id] = false
 				refreshFeature(id)
 				return
 			end
 		end
+	elseif UI.mobile and feature.mobileOff then
+		feature.mobileOff()
 	elseif feature.onDisable then
 		feature.onDisable()
 	end
 
 	refreshFeature(id)
-	notify(feature.name .. (State.toggles[id] and " enabled" or " disabled"), State.toggles[id])
+	local message = feature.name .. (State.toggles[id] and " enabled" or " disabled")
+	if UI.mobile and feature.mobileTrigger and State.toggles[id] then
+		message = feature.name .. " on \u{2014} tap its floating button."
+	end
+	notify(message, State.toggles[id])
 end
 
 function refreshFeature(id)
@@ -1945,6 +2154,7 @@ function refreshFeature(id)
 	if ref.input and feature and feature.inputKey then
 		ref.input.Text = tostring(State[feature.inputKey])
 	end
+	refreshFloats()
 end
 
 local function refreshAll()
@@ -2586,6 +2796,7 @@ local function buildHub()
 		end
 		content.Position = UDim2.new(0, 0, 0, 104)
 		content.Size = UDim2.new(1, 0, 1, -104)
+		Float.createShow()
 	end
 
 	local hum = currentHumanoid()
