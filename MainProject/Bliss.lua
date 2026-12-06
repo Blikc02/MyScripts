@@ -248,13 +248,19 @@ local function pointOverFloat(pos)
 end
 
 --============================= AUDIO =============================--
--- Built-in client sounds only: nothing uploaded, nothing linked.
+-- Assets and volumes taken from the original Sandevistan script:
+-- Activate 1, Hum 0.75 (looped), ReplayStart 1, ReplayEnd 1.
+local SOUND_IDS = {
+	Activate = "rbxassetid://130840290979991",
+	Hum = "rbxassetid://87407861133127",
+	ReplayStart = "rbxassetid://104594227753486",
+	ReplayEnd = "rbxassetid://123844681344865",
+}
+
 local Sfx = {
-	record = { id = "rbxasset://sounds/snap.mp3", volume = 0.3, speed = 1.3 },
-	replay = { id = "rbxasset://sounds/action_falling.mp3", volume = 0.45, speed = 0.45 },
-	replayTone = { id = "rbxasset://sounds/electronicpingshort.wav", volume = 0.25, speed = 0.6 },
-	finish = { id = "rbxasset://sounds/action_falling.mp3", volume = 0.35, speed = 1.9 },
-	pulse = { id = "rbxasset://sounds/electronicpingshort.wav", volume = 0.1, speed = 0.45 },
+	record = { id = SOUND_IDS.Activate, volume = 1 },
+	replay = { id = SOUND_IDS.ReplayStart, volume = 1 },
+	finish = { id = SOUND_IDS.ReplayEnd, volume = 1 },
 }
 
 local function playSfx(kind)
@@ -264,10 +270,33 @@ local function playSfx(kind)
 	local sound = Instance.new("Sound")
 	sound.SoundId = spec.id
 	sound.Volume = spec.volume
-	sound.PlaybackSpeed = spec.speed
 	sound.Parent = SoundService
 	sound:Play()
-	Debris:AddItem(sound, 4)
+	Debris:AddItem(sound, 10)
+end
+
+-- Looping hum while recording, same asset and volume as the original.
+local sandHum
+
+local function humStart()
+	if unloaded then return end
+	if not sandHum or sandHum.Parent == nil then
+		sandHum = Instance.new("Sound")
+		sandHum.Name = "BlissSandevistanHum"
+		sandHum.SoundId = SOUND_IDS.Hum
+		sandHum.Volume = 0.75
+		sandHum.Looped = true
+		sandHum.Parent = SoundService
+	end
+	if not sandHum.IsPlaying then
+		sandHum:Play()
+	end
+end
+
+local function humStop()
+	if sandHum and sandHum.IsPlaying then
+		sandHum:Stop()
+	end
 end
 
 --========================== NOTIFICATIONS =========================--
@@ -1333,7 +1362,6 @@ local function sandStop()
 	fxStop()
 	fxStart("REPLAY")
 	playSfx("replay")
-	playSfx("replayTone")
 	sandTrailOn(root)
 
 	root.Anchored = false
@@ -2650,6 +2678,11 @@ local function buildMiscPage(parent)
 		interactDisable()
 		fxStop()
 		sandTrailOff()
+		humStop()
+		if sandHum then
+			sandHum:Destroy()
+			sandHum = nil
+		end
 		gui:Destroy()
 	end)
 
@@ -3030,17 +3063,16 @@ RunService.RenderStepped:Connect(function(dt)
 		autoJumpStep()
 	end
 	if Sand.recording then
+		humStart()
 		sandStep(dt)
+	else
+		humStop()
 	end
 	if Sand.playing then
 		local now = os.clock()
 		if now - Sand.afterimageAt >= 0.08 then
 			Sand.afterimageAt = now
 			afterimage()
-		end
-		if now - Sand.audioAt >= 0.9 then
-			Sand.audioAt = now
-			playSfx("pulse")
 		end
 	end
 	if State.toggles.invis then
