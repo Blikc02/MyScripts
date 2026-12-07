@@ -47,13 +47,62 @@ local UI = { mobile = false }
 
 --============================ HELPERS ============================--
 local function tween(obj, duration, props, style)
-	local t = TweenService:Create(
-		obj,
-		TweenInfo.new(duration or 0.18, style or Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-		props
-	)
-	t:Play()
-	return t
+	local ok, t = pcall(function()
+		return TweenService:Create(
+			obj,
+			TweenInfo.new(duration or 0.18, style or Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+			props
+		)
+	end)
+	if ok and t then
+		t:Play()
+		return t
+	end
+	-- some executors refuse TweenService:Create ("lacking capability
+	-- Plugin"); animate the props by hand instead so the UI still moves
+	if obj and props then
+		local from = {}
+		for k in pairs(props) do
+			local okGet, v = pcall(function()
+				return obj[k]
+			end)
+			from[k] = okGet and v or nil
+		end
+		task.spawn(function()
+			local start = os.clock()
+			local length = math.max(duration or 0.18, 0.001)
+			while true do
+				if not obj.Parent then return end
+				local alpha = math.clamp((os.clock() - start) / length, 0, 1)
+				for k, goal in pairs(props) do
+					local v = from[k]
+					if typeof(v) == "number" and typeof(goal) == "number" then
+						local value = v + (goal - v) * alpha
+						pcall(function()
+							obj[k] = value
+						end)
+					elseif typeof(v) == "Color3" and typeof(goal) == "Color3" then
+						local value = v:Lerp(goal, alpha)
+						pcall(function()
+							obj[k] = value
+						end)
+					elseif typeof(v) == "UDim2" and typeof(goal) == "UDim2" then
+						local value = v:Lerp(goal, alpha)
+						pcall(function()
+							obj[k] = value
+						end)
+					elseif alpha >= 1 then
+						pcall(function()
+							obj[k] = goal
+						end)
+					end
+				end
+				if alpha >= 1 then return end
+				task.wait()
+			end
+		end)
+	end
+	return nil
 end
 
 local function corner(obj, radius)
