@@ -478,8 +478,8 @@ end
 
 --============================= STATE =============================--
 local State = {
-	speed = 16,
 	moveSpeed = 20,
+	jumpSpeed = 42,
 	playback = 1000,
 	baseSpeed = nil,
 	toggles = {},
@@ -491,6 +491,7 @@ local rowRefs = {}
 local featureById = {}
 local toggleFeature
 local refreshFeature
+local setHoldFeature
 
 local CharCache = { char = nil, hum = nil, root = nil }
 
@@ -544,73 +545,149 @@ local function controlMoveVector()
 end
 
 --======================== FRONT JUMP ============================--
-local frontJumpCooldown = 0
+-- Straight port of the original Front Jump script: WalkSpeed 36, a
+-- per-frame state machine, a BodyVelocity on the HumanoidRootPart and a
+-- forward dash on every run / landing with a 0.15s cooldown.
+local JUMP_WALK_SPEED = 36
+local JUMP_HORIZONTAL = 42
+local JUMP_BODY_FORCE = 50
+local JUMP_COOLDOWN = 0.15
+local JUMP_GROUND_RAY = 4
+
 local jumpBody = nil
+local jumpLastAt = 0
+
+local function clearJumpBody()
+	if jumpBody then
+		jumpBody:Destroy()
+		jumpBody = nil
+	end
+end
 
 local function getJumpBody(root)
-	local bv = jumpBody
-	if bv and bv.Parent == root then
-		return bv
+	if jumpBody and jumpBody.Parent == root then
+		return jumpBody
 	end
-	if bv then
-		bv:Destroy()
-	end
-	bv = Instance.new("BodyVelocity")
+	clearJumpBody()
+	local bv = Instance.new("BodyVelocity")
 	bv.Name = "BlissFrontJump"
 	bv.MaxForce = Vector3.new(math.huge, 0, math.huge)
-	bv.Enabled = false
 	bv.Parent = root
 	jumpBody = bv
 	return bv
 end
 
-local function doFrontJump()
-	if not State.toggles.frontjump then return end
-	local now = os.clock()
-	if now - frontJumpCooldown < 0.35 then return end
+local function jumpDirection(root)
+	local cam = workspace.CurrentCamera
+	local look = cam and cam.CFrame.LookVector or root.CFrame.LookVector
+	local flat = Vector3.new(look.X, 0, look.Z)
+	if flat.Magnitude < 0.01 then
+		flat = Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
+	end
+	if flat.Magnitude < 0.01 then
+		return Vector3.new(0, 0, -1)
+	end
+	return flat.Unit
+end
 
+local function jumpAirborne(state)
+	return state == Enum.HumanoidStateType.Jumping
+		or state == Enum.HumanoidStateType.Freefall
+		or state == Enum.HumanoidStateType.Flying
+end
+
+local function jumpBlocked(state)
+	return state == Enum.HumanoidStateType.Swimming
+		or state == Enum.HumanoidStateType.Dead
+		or state == Enum.HumanoidStateType.Climbing
+		or state == Enum.HumanoidStateType.Seated
+end
+
+local jumpRay = RaycastParams.new()
+jumpRay.FilterType = Enum.RaycastFilterType.Exclude
+
+local function jumpGrounded(hum, root)
+	if hum.FloorMaterial ~= Enum.Material.Air then
+		return true
+	end
+	jumpRay.FilterDescendantsInstances = { LocalPlayer.Character }
+	local hit = workspace:Raycast(root.Position, Vector3.new(0, -JUMP_GROUND_RAY, 0), jumpRay)
+	return hit ~= nil
+end
+
+-- dash speed comes from the Front Jump speed field; the body push keeps
+-- its original ratio to that speed so the default 42 feels like the port.
+local function jumpSpeeds()
+	local speed = tonumber(State.jumpSpeed) or JUMP_HORIZONTAL
+	if speed < 1 then speed = 1 end
+	return speed, speed * (JUMP_BODY_FORCE / JUMP_HORIZONTAL)
+end
+
+local function jumpDash(hum, root)
+	local dir = jumpDirection(root)
+	local speed, push = jumpSpeeds()
+	hum.Jump = true
+	pcall(function()
+		hum:ChangeState(Enum.HumanoidStateType.Jumping)
+	end)
+	root.AssemblyLinearVelocity = Vector3.new(
+		dir.X * speed,
+		root.AssemblyLinearVelocity.Y,
+		dir.Z * speed
+	)
+	local bv = getJumpBody(root)
+	bv.Velocity = Vector3.new(dir.X * push, 0, dir.Z * push)
+end
+
+local function syncJumpSpeed()
+	local hum = currentHumanoid()
+	if not hum then return end
+	if State.baseSpeed == nil or State.baseSpeed < 1 then
+		State.baseSpeed = hum.WalkSpeed > 0 and hum.WalkSpeed or 16
+	end
+	if State.toggles.frontjump then
+		hum.WalkSpeed = JUMP_WALK_SPEED
+	else
+		hum.WalkSpeed = State.baseSpeed
+	end
+end
+
+local function frontJumpOff()
+	clearJumpBody()
+	syncJumpSpeed()
+end
+
+local function jumpStep()
+	if unloaded or not State.toggles.frontjump then return end
 	local hum, root = currentHumanoid()
 	if not hum or not root or hum.Health <= 0 then return end
 
 	local state = hum:GetState()
-	if state ~= Enum.HumanoidStateType.Jumping and state ~= Enum.HumanoidStateType.Freefall then
+	if jumpBlocked(state) then return end
+
+	local dir = jumpDirection(root)
+	if jumpAirborne(state) then
+		local bv = getJumpBody(root)
+		local _, push = jumpSpeeds()
+		bv.Velocity = Vector3.new(dir.X * push, 0, dir.Z * push)
 		return
 	end
 
-	local cam = workspace.CurrentCamera
-	local look = cam and cam.CFrame.LookVector or root.CFrame.LookVector
-	local dir = Vector3.new(look.X, 0, look.Z)
-	if dir.Magnitude < 0.01 then
-		dir = Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
-	end
-	if dir.Magnitude < 0.01 then
-		return
-	end
-	dir = dir.Unit
-
-	frontJumpCooldown = now
-	local speed = 50
-	local vx, vz = dir.X * speed, dir.Z * speed
-	root.AssemblyLinearVelocity = Vector3.new(vx, root.AssemblyLinearVelocity.Y, vz)
-
-	local bv = getJumpBody(root)
-	bv.Velocity = Vector3.new(vx, 0, vz)
-	bv.Enabled = true
-	task.delay(0.15, function()
-		if bv and bv.Parent then
-			bv.Enabled = false
-		end
-	end)
+	if not jumpGrounded(hum, root) then return end
+	local now = os.clock()
+	if now - jumpLastAt < JUMP_COOLDOWN then return end
+	jumpLastAt = now
+	jumpDash(hum, root)
 end
 
---============================ SPEED =============================--
-local function applySpeed()
-	local hum = currentHumanoid()
-	if not hum then return end
-	if State.baseSpeed == nil then
-		State.baseSpeed = hum.WalkSpeed
-	end
-	hum.WalkSpeed = State.toggles.speed and State.speed or State.baseSpeed
+-- Used by the mobile floating button: one dash on tap.
+local function doFrontJump()
+	if unloaded then return end
+	local hum, root = currentHumanoid()
+	if not hum or not root or hum.Health <= 0 then return end
+	if jumpBlocked(hum:GetState()) then return end
+	jumpLastAt = os.clock()
+	jumpDash(hum, root)
 end
 
 --=========================== CLICK TP ===========================--
@@ -621,23 +698,34 @@ local function pointOverWindow(pos)
 	return pos.X >= abs.X and pos.X <= abs.X + size.X and pos.Y >= abs.Y and pos.Y <= abs.Y + size.Y
 end
 
-mouse.Button1Down:Connect(function()
-	if unloaded or not State.toggles.clicktp then return end
-	if UserInputService:GetFocusedTextBox() then return end
-	if pointOverWindow(UserInputService:GetMouseLocation()) then return end
-
+-- one teleport to a world position, snapped down to the floor under it
+local function clickTpTo(position)
 	local hum, root = currentHumanoid()
 	if not hum or not root then return end
-
-	local hit = mouse.Hit
-	if not hit then return end
 
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
 	params.FilterDescendantsInstances = { LocalPlayer.Character }
-	local result = workspace:Raycast(hit.Position + Vector3.new(0, 5, 0), Vector3.new(0, -20, 0), params)
-	local target = result and result.Position or hit.Position
+	local result = workspace:Raycast(position + Vector3.new(0, 5, 0), Vector3.new(0, -20, 0), params)
+	local target = result and result.Position or position
 	root.CFrame = CFrame.new(target + Vector3.new(0, 3, 0))
+end
+
+-- teleport to where the mouse is aiming, unless the hub itself is in the way
+local function clickTpAim()
+	if unloaded or not State.toggles.clicktp then return false end
+	if UserInputService:GetFocusedTextBox() then return false end
+	if pointOverWindow(UserInputService:GetMouseLocation()) then return false end
+	local hit = mouse.Hit
+	if not hit then return false end
+	clickTpTo(hit.Position)
+	return true
+end
+
+-- PC: the keybind arms click TP while it is held (see setHoldFeature),
+-- so a normal click teleports and letting go of the key disarms it.
+mouse.Button1Down:Connect(function()
+	clickTpAim()
 end)
 
 -- same thing from a tap, since touch does not fire mouse.Button1Down.
@@ -1010,9 +1098,22 @@ local function afterimage()
 end
 
 --========================= SANDEVISTAN ==========================--
+-- Port of the original Sandevistan camera replay script: free camera
+-- recording at 30 Hz, then a blitz replay of the recorded path with
+-- rainbow afterimages, an energy trail, blue screen effects and the
+-- original four sounds.
+local SAND_CAMERA_SPEED = 55
+local SAND_CAMERA_BOOST = 3
+local SAND_SENSITIVITY = 0.006
+local SAND_JUMP_HEIGHT = 20
+local SAND_JUMP_DURATION = 1
+local SAND_RECORD_INTERVAL = 1 / 30
+local SAND_AFTERIMAGE_INTERVAL = 1 / 30
+
 local Sand = {
 	recording = false,
 	playing = false,
+	busy = false,
 	path = {},
 	camPos = nil,
 	yaw = 0,
@@ -1024,8 +1125,6 @@ local Sand = {
 	controls = nil,
 	trail = nil,
 	trailAttachments = {},
-	afterimageAt = 0,
-	audioAt = 0,
 }
 
 local function sandControls()
@@ -1045,6 +1144,8 @@ local function sandControls()
 end
 
 local function sandStart()
+	if Sand.busy or Sand.recording or Sand.playing then return false end
+
 	local hum, root = currentHumanoid()
 	local cam = workspace.CurrentCamera
 	if not hum or not root or not cam then
@@ -1052,6 +1153,7 @@ local function sandStart()
 		return false
 	end
 
+	Sand.busy = true
 	Sand.recording = true
 	Sand.playing = false
 	Sand.path = {}
@@ -1094,6 +1196,7 @@ local function sandStart()
 	UserInputService.MouseIconEnabled = false
 
 	playSfx("record")
+	humStart()
 	fxStart("RECORD")
 	table.insert(Sand.path, cam.CFrame)
 	return true
@@ -1104,8 +1207,8 @@ local function sandStep(dt)
 	if not cam then return end
 
 	local delta = UserInputService:GetMouseDelta()
-	Sand.yaw = Sand.yaw - delta.X * 0.006
-	Sand.pitch = math.clamp(Sand.pitch - delta.Y * 0.006, -math.rad(85), math.rad(85))
+	Sand.yaw = Sand.yaw - delta.X * SAND_SENSITIVITY
+	Sand.pitch = math.clamp(Sand.pitch - delta.Y * SAND_SENSITIVITY, -math.rad(85), math.rad(85))
 
 	local rotation = CFrame.Angles(0, Sand.yaw, 0) * CFrame.Angles(Sand.pitch, 0, 0)
 
@@ -1131,9 +1234,9 @@ local function sandStep(dt)
 		movement = movement.Unit
 	end
 
-	local speed = 55
+	local speed = SAND_CAMERA_SPEED
 	if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
-		speed = speed * 3
+		speed = speed * SAND_CAMERA_BOOST
 	end
 
 	Sand.camPos = Sand.camPos
@@ -1146,8 +1249,8 @@ local function sandStep(dt)
 
 	local jumpOffset = 0
 	if Sand.jumpStart then
-		local alpha = math.clamp((os.clock() - Sand.jumpStart) / 1, 0, 1)
-		jumpOffset = math.sin(alpha * math.pi) * 20
+		local alpha = math.clamp((os.clock() - Sand.jumpStart) / SAND_JUMP_DURATION, 0, 1)
+		jumpOffset = math.sin(alpha * math.pi) * SAND_JUMP_HEIGHT
 		if alpha >= 1 then
 			Sand.jumpStart = nil
 			task.delay(0.15, function()
@@ -1158,13 +1261,10 @@ local function sandStep(dt)
 
 	cam.CFrame = CFrame.new(Sand.camPos + Vector3.new(0, jumpOffset, 0)) * rotation
 
-	-- sample at ~30 Hz, capped so a long recording cannot grow without bound
 	Sand.acc = Sand.acc + dt
-	if Sand.acc >= 1 / 30 then
+	if Sand.acc >= SAND_RECORD_INTERVAL then
 		Sand.acc = 0
-		if #Sand.path < 1800 then
-			table.insert(Sand.path, cam.CFrame)
-		end
+		table.insert(Sand.path, cam.CFrame)
 	end
 end
 
@@ -1253,28 +1353,23 @@ local function sandRestoreCharacter()
 	root.AssemblyAngularVelocity = Vector3.zero
 end
 
-local function sandFinish()
-	if Sand.playing then
+local function sandFinish(playEnd)
+	if playEnd then
 		playSfx("finish")
 	end
 	Sand.playing = false
 	Sand.recording = false
+	Sand.busy = false
+	humStop()
 	fxStop()
 	sandTrailOff()
 	sandRestoreCharacter()
 	sandRestoreView()
-	jumpBody = nil
 	State.toggles.sandevistan = false
 	refreshFeature("sandevistan")
 end
 
 local function sandReplay()
-	local hum, root = currentHumanoid()
-	if not root then
-		sandFinish()
-		return
-	end
-
 	local ok, err = pcall(function()
 		local index = 1
 		local progress = 0
@@ -1326,18 +1421,24 @@ local function sandReplay()
 					end
 
 					local position = p1:Lerp(p2, alpha)
-					root.CFrame = CFrame.lookAt(position, position + direction.Unit)
+					local hum, root = currentHumanoid()
+					if root then
+						root.CFrame = CFrame.lookAt(position, position + direction.Unit)
+					end
 				end
 			end
 		end
 
-		root.CFrame = CFrame.new(Sand.path[#Sand.path].Position - Vector3.new(0, 2.5, 0))
+		local hum, root = currentHumanoid()
+		if root and #Sand.path > 0 then
+			root.CFrame = CFrame.new(Sand.path[#Sand.path].Position - Vector3.new(0, 2.5, 0))
+		end
 	end)
 
 	if not ok and err then
 		warn("[Bliss] sandevistan replay: " .. tostring(err))
 	end
-	sandFinish()
+	sandFinish(true)
 	notify("Sandevistan replay finished.", true)
 end
 
@@ -1345,6 +1446,7 @@ local function sandStop()
 	if not Sand.recording then return end
 
 	Sand.recording = false
+	humStop()
 	local cam = workspace.CurrentCamera
 	if cam then
 		table.insert(Sand.path, cam.CFrame)
@@ -1352,13 +1454,12 @@ local function sandStop()
 
 	local hum, root = currentHumanoid()
 	if not hum or not root or #Sand.path < 2 then
-		sandFinish()
+		sandFinish(false)
 		notify("Sandevistan: not enough recorded data.", false)
 		return
 	end
 
 	Sand.playing = true
-	Sand.afterimageAt = 0
 	fxStop()
 	fxStart("REPLAY")
 	playSfx("replay")
@@ -1374,6 +1475,13 @@ local function sandStop()
 		end)
 	end
 
+	task.spawn(function()
+		while Sand.playing do
+			afterimage()
+			task.wait(SAND_AFTERIMAGE_INTERVAL)
+		end
+	end)
+
 	task.spawn(sandReplay)
 end
 
@@ -1386,10 +1494,10 @@ end
 local function sandMobileOff()
 	if Sand.recording then
 		Sand.recording = false
-		sandFinish()
+		sandFinish(false)
 		notify("Sandevistan recording cancelled.", false)
 	elseif Sand.playing then
-		sandFinish()
+		sandFinish(false)
 	end
 end
 
@@ -1409,89 +1517,6 @@ local function sandTrigger()
 	end
 	sandStart()
 	refreshFeature("sandevistan")
-end
-
---============================ INVIS ============================--
-local Invis = { originals = {}, afterimageAt = 0, tint = nil }
-
-local function invisEnable()
-	local char = LocalPlayer.Character
-	if not char then return end
-
-	if not Invis.tint then
-		local tintGui = Instance.new("ScreenGui")
-		tintGui.Name = "BlissInvisTint"
-		tintGui.IgnoreGuiInset = true
-		tintGui.ResetOnSpawn = false
-		tintGui.DisplayOrder = 998
-		tintGui.Parent = parentGui
-
-		local tint = Instance.new("Frame")
-		tint.BackgroundColor3 = Color3.fromRGB(0, 140, 255)
-		tint.BackgroundTransparency = 0.94
-		tint.BorderSizePixel = 0
-		tint.Size = UDim2.fromScale(1, 1)
-		tint.Parent = tintGui
-		Invis.tint = tintGui
-	end
-
-	for _, part in ipairs(char:GetDescendants()) do
-		if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
-			if Invis.originals[part] == nil then
-				Invis.originals[part] = part.Transparency
-			end
-			part.Transparency = 1
-			part.LocalTransparencyModifier = 1
-		end
-	end
-end
-
-local function invisDisable()
-	for part, transparency in pairs(Invis.originals) do
-		if part and part.Parent then
-			part.Transparency = transparency
-			part.LocalTransparencyModifier = 0
-		end
-	end
-	Invis.originals = {}
-	if Invis.tint then
-		Invis.tint:Destroy()
-		Invis.tint = nil
-	end
-end
-
-local invisAcc = 0
-
-local function invisParts(char)
-	for _, part in ipairs(char:GetDescendants()) do
-		if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
-			if Invis.originals[part] == nil then
-				Invis.originals[part] = part.Transparency
-			end
-			if part.Transparency ~= 1 then
-				part.Transparency = 1
-			end
-		end
-	end
-end
-
-local function invisStep(dt)
-	local char = LocalPlayer.Character
-	if not char then return end
-
-	invisAcc = invisAcc + dt
-	if invisAcc >= 0.25 then
-		invisAcc = 0
-		-- catch parts that appear after the toggle (accessories, tools)
-		invisParts(char)
-	end
-	local now = os.clock()
-	if now - Invis.afterimageAt >= 0.2 then
-		Invis.afterimageAt = now
-		if CharCache.root then
-			afterimage()
-		end
-	end
 end
 
 --========================== AUTO JUMP ==========================--
@@ -1696,24 +1721,20 @@ local Features = {
 		id = "frontjump",
 		name = "Front Jump",
 		short = "FRONT\nJUMP",
-		desc = "Mid-air dash toward where the camera looks.",
+		desc = "Dash forward toward the camera aim on every landing.",
+		inputKey = "jumpSpeed",
+		min = 1,
+		max = 200,
 		mobileTrigger = true,
 		onTrigger = doFrontJump,
-	},
-	{
-		id = "speed",
-		name = "Speed",
-		desc = "Custom walk speed, toggled by its keybind.",
-		inputKey = "speed",
-		min = 1,
-		max = 500,
-		onEnable = applySpeed,
-		onDisable = applySpeed,
+		onEnable = syncJumpSpeed,
+		onDisable = frontJumpOff,
 	},
 	{
 		id = "clicktp",
 		name = "Click TP",
-		desc = "Click anywhere in the world to teleport there.",
+		desc = "PC: hold its keybind, then click the world. Mobile: switch on, then tap.",
+		holdKey = true,
 	},
 	{
 		id = "esp",
@@ -1758,13 +1779,6 @@ local Features = {
 		mobileNoAuto = true,
 		mobileOff = sandMobileOff,
 		onTrigger = sandTrigger,
-	},
-	{
-		id = "invis",
-		name = "Invis",
-		desc = "Hide your character locally with a blue tint.",
-		onEnable = invisEnable,
-		onDisable = invisDisable,
 	},
 	{
 		id = "autojump",
@@ -1925,7 +1939,7 @@ local function buildFeatureRow(feature, parent)
 
 	local pill = button(pillText(feature.id), row, {
 		Size = UDim2.new(0, 52, 0, 24),
-		Position = UDim2.new(1, -112, 0, 20),
+		Position = UDim2.new(1, feature.inputKey and -174 or -112, 0, 20),
 		TextSize = 11,
 		ZIndex = 3,
 	})
@@ -1937,6 +1951,20 @@ local function buildFeatureRow(feature, parent)
 	local track, knob, hit, knobSize = makeSwitch(row)
 	track.Position = UDim2.new(1, UI.mobile and -62 or -50, 0, UI.mobile and 12 or 22)
 	track.ZIndex = 3
+
+	-- a hold feature has no switch on PC: its keybind is the on/off
+	if feature.holdKey and not UI.mobile then
+		track.Visible = false
+		label({
+			Text = "HOLD",
+			Font = Enum.Font.GothamBold,
+			TextColor3 = C.dim,
+			TextSize = 9,
+			Position = UDim2.new(1, -58, 0, 23),
+			Size = UDim2.new(0, 52, 0, 14),
+			ZIndex = 3,
+		}, row)
+	end
 
 	local ref = {
 		row = row,
@@ -1961,6 +1989,9 @@ local function buildFeatureRow(feature, parent)
 			return
 		end
 		setBind(feature.id, nil)
+		if feature.holdKey then
+			setHoldFeature(feature.id, false)
+		end
 		notify(feature.name .. " unbound.", true)
 	end
 	catcher.MouseButton2Click:Connect(unbind)
@@ -1978,10 +2009,6 @@ local function buildFeatureRow(feature, parent)
 			value = math.clamp(value, feature.min or 1, feature.max or 1000)
 			State[feature.inputKey] = value
 			inputBox.Text = tostring(value)
-			local hum = currentHumanoid()
-			if hum and feature.inputKey == "speed" and State.toggles.speed then
-				hum.WalkSpeed = State.speed
-			end
 		end)
 	end
 
@@ -2129,6 +2156,21 @@ Float.refresh = refreshFloats
 Float.createShow = createShowButton
 
 --====================== TOGGLE / REFRESH ========================--
+-- a hold feature is only on while its keybind is held (PC click TP)
+function setHoldFeature(id, on)
+	if unloaded then return end
+	local feature = featureById[id]
+	if not feature then return end
+	if (State.toggles[id] and true or false) == on then return end
+	State.toggles[id] = on
+	if on then
+		if feature.onEnable then feature.onEnable() end
+	elseif feature.onDisable then
+		feature.onDisable()
+	end
+	refreshFeature(id)
+end
+
 function toggleFeature(id)
 	if unloaded then return end
 	local feature = featureById[id]
@@ -2194,8 +2236,8 @@ end
 --========================= CONFIG SNAPSHOT ========================--
 local function snapshot()
 	local data = {
-		speed = State.speed,
 		moveSpeed = State.moveSpeed,
+		jumpSpeed = State.jumpSpeed,
 		playback = State.playback,
 		toggles = {},
 		binds = {},
@@ -2211,8 +2253,8 @@ local function snapshot()
 end
 
 local function applySnapshot(data)
-	State.speed = tonumber(data.speed) or 16
 	State.moveSpeed = tonumber(data.moveSpeed) or 20
+	State.jumpSpeed = math.clamp(tonumber(data.jumpSpeed) or 42, 1, 200)
 	State.playback = tonumber(data.playback) or 1000
 
 	for _, f in ipairs(Features) do
@@ -2246,14 +2288,7 @@ local function applySnapshot(data)
 		State.binds[f.id] = key
 	end
 
-	local hum = currentHumanoid()
-	if hum then
-		if State.toggles.speed then
-			hum.WalkSpeed = State.speed
-		elseif State.baseSpeed then
-			hum.WalkSpeed = State.baseSpeed
-		end
-	end
+	syncJumpSpeed()
 
 	refreshAll()
 end
@@ -2673,12 +2708,12 @@ local function buildMiscPage(parent)
 		strafeDisable()
 		AutoJump.held = false
 		noclipRestore()
-		invisDisable()
 		espDisable()
 		interactDisable()
 		fxStop()
 		sandTrailOff()
 		humStop()
+		clearJumpBody()
 		if sandHum then
 			sandHum:Destroy()
 			sandHum = nil
@@ -3062,21 +3097,12 @@ RunService.RenderStepped:Connect(function(dt)
 	if State.toggles.autojump then
 		autoJumpStep()
 	end
+	-- never fight the Sandevistan camera, which owns the character then
+	if State.toggles.frontjump and not Sand.recording and not Sand.playing then
+		jumpStep()
+	end
 	if Sand.recording then
-		humStart()
 		sandStep(dt)
-	else
-		humStop()
-	end
-	if Sand.playing then
-		local now = os.clock()
-		if now - Sand.afterimageAt >= 0.08 then
-			Sand.afterimageAt = now
-			afterimage()
-		end
-	end
-	if State.toggles.invis then
-		invisStep(dt)
 	end
 	fxStep()
 end)
@@ -3104,13 +3130,31 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	for _, f in ipairs(Features) do
 		local key = State.binds[f.id]
 		if key and input.KeyCode == key then
-			toggleFeature(f.id)
+			if f.holdKey and not UI.mobile then
+				setHoldFeature(f.id, true)
+			else
+				toggleFeature(f.id)
+			end
 			return
 		end
 	end
 
 	if input.KeyCode == State.uiKey and window then
 		window.Visible = not window.Visible
+	end
+end)
+
+-- letting go of a hold feature's key disarms it again
+UserInputService.InputEnded:Connect(function(input)
+	if unloaded then return end
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+	if UI.mobile then return end
+	for _, f in ipairs(Features) do
+		local key = State.binds[f.id]
+		if f.holdKey and key and input.KeyCode == key then
+			setHoldFeature(f.id, false)
+			return
+		end
 	end
 end)
 
@@ -3121,8 +3165,6 @@ UserInputService.JumpRequest:Connect(function()
 		Sand.jumpStart = os.clock()
 		Sand.jumpCool = true
 	end
-	if not State.toggles.frontjump then return end
-	task.delay(0.05, doFrontJump)
 end)
 
 LocalPlayer.CharacterAdded:Connect(function()
@@ -3130,16 +3172,15 @@ LocalPlayer.CharacterAdded:Connect(function()
 	task.wait(0.5)
 	bindCharacter()
 	noclipSaved = {}
-	Invis.originals = {}
 	AutoJump.last = 0
-	Sand.playing = false
-	Sand.recording = false
-	jumpBody = nil
-	if State.toggles.speed then
-		applySpeed()
+	-- a respawn mid-recording or mid-replay would otherwise leave the blur,
+	-- tint and trail running on the new character
+	if Sand.recording or Sand.playing then
+		sandFinish(false)
+	else
+		Sand.busy = false
 	end
-	if State.toggles.invis then
-		invisEnable()
-	end
+	clearJumpBody()
+	syncJumpSpeed()
 	refreshAll()
 end)
