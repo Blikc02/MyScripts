@@ -6,14 +6,12 @@
     All feedback is the Bliss toast + Bliss switch.
 
     Start    : pick Mobile or PC for the layout
-    Password : clp001
+    Password : none (opens straight away)
     Resize   : drag the bottom-right grip
     Keybinds : none bound by default; click a pill to bind,
                right-click a row to unbind
     Configs  : saved to the executor's workspace (Bliss/Configs/*.json)
 ]]
-
-local PASSWORD = "clp001"
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -524,7 +522,6 @@ function Storage.loadSettings()
 	end
 	return {}
 end
-
 --============================= STATE =============================--
 local State = {
 	moveSpeed = 20,
@@ -1145,7 +1142,6 @@ local function afterimage()
 	end)
 	Debris:AddItem(ghost, 0.4)
 end
-
 --========================= SANDEVISTAN ==========================--
 -- Port of the original Sandevistan camera replay script: free camera
 -- recording at 30 Hz, then a blitz replay of the recorded path with
@@ -1889,7 +1885,6 @@ local function finishListening(keyCode)
 	setBind(target.id, keyCode)
 	notify("Bound to " .. keyCode.Name, true)
 end
-
 --=========================== FEATURE UI =========================--
 local function makeSwitch(parent)
 	local tw = UI.mobile and 48 or 38
@@ -2947,113 +2942,6 @@ local function buildHub()
 	end
 end
 
---=========================== PASSWORD UI ==========================--
-local pwLayer = Instance.new("Frame")
-pwLayer.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-pwLayer.BackgroundTransparency = 0.45
-pwLayer.BorderSizePixel = 0
-pwLayer.Size = UDim2.new(1, 0, 1, 0)
-pwLayer.Visible = false
-pwLayer.Parent = gui
-
-local pwCard = Instance.new("Frame")
-pwCard.BackgroundColor3 = C.bg
-pwCard.BorderSizePixel = 0
-pwCard.Size = UDim2.new(0, 300, 0, 176)
-pwCard.Position = UDim2.new(0.5, -150, 0.5, -88)
-pwCard.Parent = pwLayer
-corner(pwCard, 14)
-stroke(pwCard, C.accent, 1, 0.4)
-
-local pwHome = pwCard.Position
-
-label({
-	Text = "Bliss.",
-	Font = Enum.Font.GothamBlack,
-	TextSize = 24,
-	Position = UDim2.new(0, 24, 0, 22),
-	Size = UDim2.new(1, -48, 0, 30),
-}, pwCard)
-
-label({
-	Text = "Enter the password to continue",
-	TextColor3 = C.dim,
-	TextSize = 11,
-	Position = UDim2.new(0, 24, 0, 54),
-	Size = UDim2.new(1, -48, 0, 16),
-}, pwCard)
-
-local pwBox = Instance.new("TextBox")
-pwBox.BackgroundColor3 = C.card
-pwBox.BorderSizePixel = 0
-pwBox.Font = Enum.Font.GothamMedium
-pwBox.TextSize = 14
-pwBox.TextColor3 = C.text
-pwBox.PlaceholderText = "Password"
-pwBox.PlaceholderColor3 = C.dim
-pwBox.Text = ""
-pwBox.ClearTextOnFocus = false
-pwBox.Position = UDim2.new(0, 24, 0, 80)
-pwBox.Size = UDim2.new(1, -48, 0, 36)
-pwBox.Parent = pwCard
-corner(pwBox, 8)
-
-local pwPad = Instance.new("UIPadding")
-pwPad.PaddingLeft = UDim.new(0, 12)
-pwPad.Parent = pwBox
-
-local pwError = label({
-	Text = "",
-	TextColor3 = C.bad,
-	TextSize = 11,
-	Position = UDim2.new(0, 24, 0, 122),
-	Size = UDim2.new(1, -48, 0, 16),
-}, pwCard)
-
-local pwBtn = button("Unlock", pwCard, {
-	Size = UDim2.new(1, -48, 0, 32),
-	Position = UDim2.new(0, 24, 0, 142),
-	BackgroundColor3 = C.accent,
-	TextColor3 = Color3.fromRGB(255, 255, 255),
-	Font = Enum.Font.GothamBold,
-}, true)
-
-local unlocked = false
-
-local function shake()
-	local x = pwHome.X.Offset
-	for i = 1, 4 do
-		pwCard.Position = UDim2.new(0.5, x + ((i % 2 == 0) and 10 or -10), 0.5, -88)
-		task.wait(0.04)
-	end
-	pwCard.Position = pwHome
-end
-
-local function tryUnlock()
-	if unlocked then return end
-	local typed = tostring(pwBox.Text):gsub("%s", "")
-	if typed == PASSWORD then
-		unlocked = true
-		pwLayer:Destroy()
-		local ok, err = pcall(buildHub)
-		if not ok then
-			warn("[Bliss] " .. tostring(err))
-			notify("Hub failed to build: " .. tostring(err), false)
-		end
-	else
-		pwError.Text = "Incorrect password."
-		pwBox.Text = ""
-		shake()
-	end
-end
-
-pwBtn.MouseButton1Click:Connect(tryUnlock)
-pwBox.FocusLost:Connect(function(enterPressed)
-	if enterPressed then
-		tryUnlock()
-	end
-end)
-
 --====================== PLATFORM CHOICE =========================--
 local platLayer = Instance.new("Frame")
 platLayer.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
@@ -3087,20 +2975,18 @@ label({
 	Size = UDim2.new(1, -48, 0, 18),
 }, platCard)
 
+-- No password: picking a platform loads the hub straight away.
 local function choosePlatform(mobile)
 	UI.mobile = mobile
 	if platLayer then
 		platLayer:Destroy()
 		platLayer = nil
 	end
-	pwLayer.Visible = true
 	notify(mobile and "Mobile layout loaded." or "PC layout loaded.", true)
-	if not mobile then
-		task.defer(function()
-			pcall(function()
-				pwBox:CaptureFocus()
-			end)
-		end)
+	local ok, err = pcall(buildHub)
+	if not ok then
+		warn("[Bliss] " .. tostring(err))
+		notify("Hub failed to build: " .. tostring(err), false)
 	end
 end
 
